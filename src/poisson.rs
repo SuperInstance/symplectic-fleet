@@ -48,6 +48,9 @@ impl PoissonBracket {
 
     /// Compute {f, g} using central finite differences.
     pub fn apply(&self, f: Observable, g: Observable, point: &PhasePoint) -> f64 {
+        if !point.is_valid(self.dimension) {
+            return f64::NAN;
+        }
         let mut bracket = 0.0;
         for i in 0..self.dimension {
             bracket += self.partial_q(f, point, i) * self.partial_p(g, point, i)
@@ -74,6 +77,9 @@ impl PoissonBracket {
     ) -> bool {
         let hh = 1e-5;
         let n = self.dimension;
+        if !point.is_valid(n) {
+            return false;
+        }
 
         // Helper: compute ∂/∂xᵢ of the bracket {a, b} at a given point
         let partial_bracket_q =
@@ -129,45 +135,43 @@ impl PoissonBracket {
     /// Verify bilinearity: {αf + βg, h} = α{f,h} + β{g,h}.
     /// Tests with specific α, β values using concrete observable functions.
     pub fn verify_bilinearity(&self, alpha: f64, beta: f64, point: &PhasePoint) -> bool {
-        // Use concrete functions: f = q₀², g = q₀p₁, h = p₀²
+        let n = self.dimension;
+        if n < 2 || !point.is_valid(n) {
+            return false;
+        }
         let f: Observable = |pt: &PhasePoint| pt.q[0] * pt.q[0];
         let g: Observable = |pt: &PhasePoint| pt.q[0] * pt.p[1];
         let h: Observable = |pt: &PhasePoint| pt.p[0] * pt.p[0];
 
-        // By bilinearity: {αf+βg, h} = α{f,h} + β{g,h}
-        let lhs = alpha * self.apply(f, h, point) + beta * self.apply(g, h, point);
-
-        // Compute {αf+βg, h} directly via numerical differentiation
-        let n = self.dimension;
-        let hh = 1e-6;
-        let mut rhs = 0.0;
-        for i in 0..n {
-            // ∂(αf+βg)/∂qᵢ numerically
-            let mut q_p = point.q.clone();
-            let mut q_m = point.q.clone();
-            q_p[i] += hh;
-            q_m[i] -= hh;
-            let daf_bg_dqi = (alpha * (q_p[0] * q_p[0] - q_m[0] * q_m[0])
-                + beta * (q_p[0] * point.p[1] - q_m[0] * point.p[1]))
-                / (2.0 * hh);
-
-            let mut p_p = point.p.clone();
-            let mut p_m = point.p.clone();
-            p_p[i] += hh;
-            p_m[i] -= hh;
-            let daf_bg_dpi = alpha * 0.0 + beta * point.q[0] * (p_p[1] - p_m[1]) / (2.0 * hh);
-
-            let dh_dqi = (p_p[0] * p_p[0] - p_m[0] * p_m[0]) / (2.0 * hh);
-            let dh_dpi = (point.p[0] * 2.0 * hh) / (2.0 * hh);
-
-            rhs += daf_bg_dqi * dh_dpi - daf_bg_dpi * dh_dqi;
-        }
-
-        (lhs - rhs).abs() < 1e-6
+        // {αf + βg, h}, differentiating the combination itself.
+        let step = 1e-6;
+        let combined = |i: usize, in_q: bool| {
+            let at = |shift: f64| {
+                let mut x = point.clone();
+                if in_q {
+                    x.q[i] += shift;
+                } else {
+                    x.p[i] += shift;
+                }
+                alpha * f(&x) + beta * g(&x)
+            };
+            (at(step) - at(-step)) / (2.0 * step)
+        };
+        let lhs: f64 = (0..n)
+            .map(|i| {
+                combined(i, true) * self.partial_p(h, point, i)
+                    - combined(i, false) * self.partial_q(h, point, i)
+            })
+            .sum();
+        let rhs = alpha * self.apply(f, h, point) + beta * self.apply(g, h, point);
+        (lhs - rhs).abs() <= 1e-6 * (1.0 + lhs.abs() + rhs.abs())
     }
 
     /// Verify Leibniz rule: {f, gh} = g{f,h} + h{f,g}.
     pub fn verify_leibniz(&self, point: &PhasePoint) -> bool {
+        if self.dimension < 2 || !point.is_valid(self.dimension) {
+            return false;
+        }
         let f: Observable = |pt: &PhasePoint| pt.q[0];
         let g: Observable = |pt: &PhasePoint| pt.q[1];
         let h: Observable = |pt: &PhasePoint| pt.p[0];
@@ -191,12 +195,19 @@ pub struct LiePoissonStructure {
 
 impl LiePoissonStructure {
     /// Create a Lie-Poisson structure from structure constants.
-    pub fn new(dimension: usize, structure_constants: Vec<Vec<Vec<f64>>>) -> Self {
-        assert_eq!(structure_constants.len(), dimension);
-        Self {
+    /// `None` unless the constants form a finite `dimension`³ array.
+    pub fn new(dimension: usize, structure_constants: Vec<Vec<Vec<f64>>>) -> Option<Self> {
+        let cubic = structure_constants.len() == dimension
+            && structure_constants.iter().all(|plane| {
+                plane.len() == dimension
+                    && plane
+                        .iter()
+                        .all(|row| row.len() == dimension && row.iter().all(|c| c.is_finite()))
+            });
+        cubic.then_some(Self {
             dimension,
             structure_constants,
-        }
+        })
     }
 
     /// Compute the Lie-Poisson bracket {f, g}(μ).
@@ -207,6 +218,16 @@ impl LiePoissonStructure {
     {
         let h = 1e-6;
         let n = self.dimension;
+        // The fields are public, so the shape is checked here too.
+        if mu.len() != n
+            || self.structure_constants.len() != n
+            || self
+                .structure_constants
+                .iter()
+                .any(|plane| plane.len() != n || plane.iter().any(|row| row.len() != n))
+        {
+            return f64::NAN;
+        }
         let mut result = 0.0;
 
         for i in 0..n {
@@ -245,7 +266,10 @@ impl LiePoissonStructure {
         c[0][2][1] = -1.0;
         c[2][1][0] = -1.0;
         c[1][0][2] = -1.0;
-        Self::new(n, c)
+        Self {
+            dimension: n,
+            structure_constants: c,
+        }
     }
 }
 
@@ -313,8 +337,8 @@ mod tests {
         let mu = vec![1.0, 2.0, 3.0];
         let f = |m: &[f64]| m[0] * m[1];
         let g = |m: &[f64]| m[2];
-        let fg = lp.bracket(&f, &g, &mu);
-        let gf = lp.bracket(&g, &f, &mu);
+        let fg = lp.bracket(f, g, &mu);
+        let gf = lp.bracket(g, f, &mu);
         assert!((fg + gf).abs() < 1e-6);
     }
 }

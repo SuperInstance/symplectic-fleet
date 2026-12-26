@@ -4,7 +4,7 @@
 //! Equivalently, it preserves Poisson brackets.
 
 use crate::symplectic::{PhasePoint, SymplecticForm};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::Arc;
 
 /// A canonical transformation (q, p) → (Q, P).
@@ -41,17 +41,6 @@ impl Serialize for CanonicalTransformation {
     }
 }
 
-impl<'de> Deserialize<'de> for CanonicalTransformation {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let name = String::deserialize(d)?;
-        Ok(CanonicalTransformation {
-            name,
-            forward: Arc::new(|pt| pt.clone()),
-            inverse: Arc::new(|pt| pt.clone()),
-        })
-    }
-}
-
 impl CanonicalTransformation {
     /// Create a named canonical transformation.
     pub fn new<F, G>(name: &str, forward: F, inverse: G) -> Self
@@ -78,9 +67,11 @@ impl CanonicalTransformation {
 
     /// Verify the transformation is canonical by checking the Jacobian is symplectic.
     pub fn verify_canonical(&self, point: &PhasePoint) -> bool {
-        let omega = SymplecticForm::new(point.dof());
         let n = point.dof();
-        let eps = 1e-7;
+        if n == 0 || n > 64 || !point.is_valid(n) {
+            return false;
+        }
+        let omega = SymplecticForm::new(n);
         let mut jacobian = vec![vec![0.0; 2 * n]; 2 * n];
         for i in 0..2 * n {
             let mut q_plus = point.q.clone();
@@ -88,6 +79,8 @@ impl CanonicalTransformation {
             let mut q_minus = point.q.clone();
             let mut p_minus = point.p.clone();
 
+            let x = if i < n { point.q[i] } else { point.p[i - n] };
+            let eps = 1e-6 * x.abs().max(1.0);
             if i < n {
                 q_plus[i] += eps;
                 q_minus[i] -= eps;
@@ -99,6 +92,9 @@ impl CanonicalTransformation {
             let f_plus = (self.forward)(&PhasePoint::new(q_plus, p_plus));
             let f_minus = (self.forward)(&PhasePoint::new(q_minus, p_minus));
 
+            if !f_plus.is_valid(n) || !f_minus.is_valid(n) {
+                return false;
+            }
             for j in 0..n {
                 jacobian[j][i] = (f_plus.q[j] - f_minus.q[j]) / (2.0 * eps);
                 jacobian[n + j][i] = (f_plus.p[j] - f_minus.p[j]) / (2.0 * eps);
@@ -111,6 +107,9 @@ impl CanonicalTransformation {
     pub fn verify_inverse(&self, point: &PhasePoint) -> bool {
         let transformed = self.apply(point);
         let recovered = self.apply_inverse(&transformed);
+        if !recovered.is_valid(point.dof()) || !point.is_valid(point.dof()) {
+            return false;
+        }
         let diff = PhasePoint::new(
             point
                 .q
@@ -125,7 +124,7 @@ impl CanonicalTransformation {
                 .map(|(a, b)| a - b)
                 .collect(),
         );
-        diff.norm() < 1e-8
+        diff.norm() <= 1e-8 * (1.0 + point.norm())
     }
 }
 

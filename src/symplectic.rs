@@ -21,7 +21,6 @@ pub struct PhasePoint {
 impl PhasePoint {
     /// Create a new phase point from configuration q and momentum p.
     pub fn new(q: Vec<f64>, p: Vec<f64>) -> Self {
-        assert_eq!(q.len(), p.len(), "q and p must have the same dimension");
         Self { q, p }
     }
 
@@ -41,13 +40,15 @@ impl PhasePoint {
     }
 
     /// Construct from a 2n-vector.
-    pub fn from_vec(v: &[f64]) -> Self {
-        assert!(v.len() % 2 == 0, "vector must have even length");
+    pub fn from_vec(v: &[f64]) -> Option<Self> {
+        if v.len() % 2 == 1 {
+            return None;
+        }
         let n = v.len() / 2;
-        Self {
+        Some(Self {
             q: v[..n].to_vec(),
             p: v[n..].to_vec(),
-        }
+        })
     }
 
     /// Add two phase points component-wise.
@@ -67,6 +68,13 @@ impl PhasePoint {
     }
 
     /// Euclidean inner product in phase space.
+    /// `q` and `p` have length `n` and every entry is finite.
+    pub fn is_valid(&self, n: usize) -> bool {
+        self.q.len() == n
+            && self.p.len() == n
+            && self.q.iter().chain(&self.p).all(|x| x.is_finite())
+    }
+
     pub fn dot(&self, other: &PhasePoint) -> f64 {
         self.q
             .iter()
@@ -94,7 +102,6 @@ pub struct SymplecticForm {
 impl SymplecticForm {
     /// Create the canonical symplectic form on 2n-dimensional phase space.
     pub fn new(dimension: usize) -> Self {
-        assert!(dimension > 0, "dimension must be positive");
         Self { dimension }
     }
 
@@ -102,8 +109,9 @@ impl SymplecticForm {
     ///
     /// In component form: Σᵢ (u_qᵢ v_pᵢ - u_pᵢ v_qᵢ).
     pub fn apply(&self, u: &PhasePoint, v: &PhasePoint) -> f64 {
-        assert_eq!(u.dof(), self.dimension);
-        assert_eq!(v.dof(), self.dimension);
+        if !u.is_valid(self.dimension) || !v.is_valid(self.dimension) {
+            return f64::NAN;
+        }
         let mut result = 0.0;
         for i in 0..self.dimension {
             result += u.q[i] * v.p[i] - u.p[i] * v.q[i];
@@ -160,7 +168,7 @@ impl SymplecticForm {
     ) -> bool {
         let lhs = self.apply(&u.scale(alpha).add(&v.scale(beta)), w);
         let rhs = alpha * self.apply(u, w) + beta * self.apply(v, w);
-        (lhs - rhs).abs() < 1e-10
+        (lhs - rhs).abs() <= 1e-10 * (1.0 + lhs.abs() + rhs.abs())
     }
 
     /// Build the full 2n × 2n matrix representation J of the symplectic form.
@@ -177,12 +185,32 @@ impl SymplecticForm {
 
     /// Check if a 2n × 2n matrix M satisfies MᵀJM = J (symplectic condition).
     pub fn is_symplectic_matrix(&self, m: &[Vec<f64>]) -> bool {
-        let j = self.matrix();
-        let d = 2 * self.dimension;
-        let mtjm = mat_mul(&mat_transpose(m), &mat_mul(&j, m));
-        for i in 0..d {
-            for j_idx in 0..d {
-                if (mtjm[i][j_idx] - j[i][j_idx]).abs() > 1e-6 {
+        let n = self.dimension;
+        // Check the shape before building anything of that size.
+        if m.len() != n.saturating_mul(2)
+            || m.iter()
+                .any(|row| row.len() != m.len() || row.iter().any(|x| !x.is_finite()))
+        {
+            return false;
+        }
+        for a in 0..2 * n {
+            for b in 0..2 * n {
+                // (MᵀJM)[a][b] = ω(column a, column b)
+                let got: f64 = (0..n)
+                    .map(|i| m[i][a] * m[n + i][b] - m[n + i][a] * m[i][b])
+                    .sum();
+                let want = if a < n && b == a + n {
+                    1.0
+                } else if b < n && a == b + n {
+                    -1.0
+                } else {
+                    0.0
+                };
+                // NaN and infinity must fail.
+                if !matches!(
+                    (got - want).abs().partial_cmp(&1e-6),
+                    Some(std::cmp::Ordering::Less)
+                ) {
                     return false;
                 }
             }
@@ -191,214 +219,163 @@ impl SymplecticForm {
     }
 }
 
-/// Multiply two matrices.
-pub fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    let rows = a.len();
-    let cols = b[0].len();
-    let inner = b.len();
-    let mut c = vec![vec![0.0; cols]; rows];
-    for i in 0..rows {
-        for j in 0..cols {
-            for k in 0..inner {
-                c[i][j] += a[i][k] * b[k][j];
-            }
-        }
-    }
-    c
+/// True for a matrix with every row of length `cols`.
+fn rows_of(a: &[Vec<f64>], cols: usize) -> bool {
+    a.iter().all(|row| row.len() == cols)
 }
 
-/// Transpose a matrix.
-pub fn mat_transpose(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
-    if a.is_empty() {
-        return vec![];
+/// Matrix product; `None` if the shapes do not match.
+pub fn mat_mul(a: &[Vec<f64>], b: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let cols = b.first()?.len();
+    if !rows_of(a, b.len()) || !rows_of(b, cols) {
+        return None;
     }
-    let rows = a.len();
-    let cols = a[0].len();
-    let mut t = vec![vec![0.0; rows]; cols];
-    for i in 0..rows {
-        for j in 0..cols {
-            t[j][i] = a[i][j];
-        }
-    }
-    t
+    Some(
+        a.iter()
+            .map(|row| {
+                (0..cols)
+                    .map(|j| row.iter().zip(b).map(|(x, r)| x * r[j]).sum())
+                    .collect()
+            })
+            .collect(),
+    )
 }
 
-/// Gaussian elimination solver: solve Ax = b.
-/// Uses partial pivoting for numerical stability.
-pub fn gaussian_elimination(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
-    let n = a.len();
-    let mut aug = vec![vec![0.0; n + 1]; n];
-    for i in 0..n {
-        for j in 0..n {
-            aug[i][j] = a[i][j];
-        }
-        aug[i][n] = b[i];
-    }
+/// Transpose; `None` if the rows differ in length.
+pub fn mat_transpose(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let cols = a.first().map_or(0, Vec::len);
+    rows_of(a, cols).then(|| {
+        (0..cols)
+            .map(|j| a.iter().map(|row| row[j]).collect())
+            .collect()
+    })
+}
 
-    // Forward elimination with partial pivoting
+/// Forward elimination with partial pivoting on the first `n` columns.
+/// Returns the sign of the row permutation, or `None` for a column with no pivot.
+fn eliminate(m: &mut [Vec<f64>]) -> Option<f64> {
+    let n = m.len();
+    let mut sign = 1.0;
     for col in 0..n {
-        // Find pivot
-        let mut max_row = col;
-        let mut max_val = aug[col][col].abs();
-        for row in (col + 1)..n {
-            if aug[row][col].abs() > max_val {
-                max_val = aug[row][col].abs();
-                max_row = row;
-            }
-        }
-        // Swap rows
-        aug.swap(col, max_row);
-
-        let pivot = aug[col][col];
-        assert!(
-            pivot.abs() > 1e-14,
-            "Singular matrix in Gaussian elimination"
-        );
-
-        for row in (col + 1)..n {
-            let factor = aug[row][col] / pivot;
-            for j in col..=n {
-                aug[row][j] -= factor * aug[col][j];
-            }
-        }
-    }
-
-    // Back substitution
-    let mut x = vec![0.0; n];
-    for i in (0..n).rev() {
-        x[i] = aug[i][n];
-        for j in (i + 1)..n {
-            x[i] -= aug[i][j] * x[j];
-        }
-        x[i] /= aug[i][i];
-    }
-    x
-}
-
-/// Compute the determinant using Gaussian elimination.
-pub fn determinant(a: &[Vec<f64>]) -> f64 {
-    let n = a.len();
-    let mut m = a.to_vec();
-    let mut det = 1.0;
-
-    for col in 0..n {
-        let mut max_row = col;
-        let mut max_val = m[col][col].abs();
-        for row in (col + 1)..n {
-            if m[row][col].abs() > max_val {
-                max_val = m[row][col].abs();
-                max_row = row;
-            }
+        let max_row = (col..n).max_by(|&x, &y| m[x][col].abs().total_cmp(&m[y][col].abs()))?;
+        if m[max_row][col] == 0.0 {
+            return None;
         }
         if max_row != col {
             m.swap(col, max_row);
-            det *= -1.0;
+            sign = -sign;
         }
-        let pivot = m[col][col];
-        if pivot.abs() < 1e-14 {
-            return 0.0;
-        }
-        det *= pivot;
-        for row in (col + 1)..n {
-            let factor = m[row][col] / pivot;
-            for j in (col + 1)..n {
+        for row in col + 1..n {
+            let factor = m[row][col] / m[col][col];
+            for j in col..m[row].len() {
                 m[row][j] -= factor * m[col][j];
             }
         }
     }
-    det
+    Some(sign)
 }
 
-/// Compute the inverse of a matrix using Gaussian elimination.
-pub fn matrix_inverse(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
+fn finite(a: &[Vec<f64>]) -> bool {
+    a.iter().flatten().all(|x| x.is_finite())
+}
+
+/// Solve `a x = b`. `None` for a shape mismatch, non-finite values or a matrix
+/// singular to working precision. A nearly singular matrix can still give a
+/// (poor) answer.
+pub fn gaussian_elimination(a: &[Vec<f64>], b: &[f64]) -> Option<Vec<f64>> {
     let n = a.len();
-    let mut aug = vec![vec![0.0; 2 * n]; n];
+    if b.len() != n || !rows_of(a, n) || !finite(a) || b.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let mut aug: Vec<Vec<f64>> = a.to_vec();
+    for (row, &value) in aug.iter_mut().zip(b) {
+        row.push(value);
+    }
+    eliminate(&mut aug)?;
+    // A pivot that is only rounding error, relative to its own column, means
+    // the matrix is singular to working precision.
     for i in 0..n {
-        for j in 0..n {
-            aug[i][j] = a[i][j];
-        }
-        aug[i][n + i] = 1.0;
-    }
-
-    // Forward elimination
-    for col in 0..n {
-        let mut max_row = col;
-        let mut max_val = aug[col][col].abs();
-        for row in (col + 1)..n {
-            if aug[row][col].abs() > max_val {
-                max_val = aug[row][col].abs();
-                max_row = row;
-            }
-        }
-        aug.swap(col, max_row);
-
-        let pivot = aug[col][col];
-        assert!(pivot.abs() > 1e-14, "Singular matrix");
-
-        for j in 0..(2 * n) {
-            aug[col][j] /= pivot;
-        }
-
-        for row in 0..n {
-            if row == col {
-                continue;
-            }
-            let factor = aug[row][col];
-            for j in 0..(2 * n) {
-                aug[row][j] -= factor * aug[col][j];
-            }
+        let scale = a.iter().fold(0.0f64, |s, row| s.max(row[i].abs()));
+        if aug[i][i].abs() <= n as f64 * f64::EPSILON * scale {
+            return None;
         }
     }
-
-    let mut inv = vec![vec![0.0; n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            inv[i][j] = aug[i][n + j];
-        }
+    let mut x = vec![0.0; n];
+    for i in (0..n).rev() {
+        let known: f64 = (i + 1..n).map(|j| aug[i][j] * x[j]).sum();
+        x[i] = (aug[i][n] - known) / aug[i][i];
     }
-    inv
+    x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
-/// Compute the Pfaffian of a 2n × 2n antisymmetric matrix.
-/// For the canonical symplectic matrix J, pf(J) = 1.
+/// Determinant by elimination; NaN if `a` is not square and finite.
+pub fn determinant(a: &[Vec<f64>]) -> f64 {
+    if !rows_of(a, a.len()) || !finite(a) {
+        return f64::NAN;
+    }
+    let mut m = a.to_vec();
+    match eliminate(&mut m) {
+        Some(sign) => (0..a.len()).fold(sign, |det, i| det * m[i][i]),
+        None => 0.0,
+    }
+}
+
+/// Inverse; `None` under the same conditions as [`gaussian_elimination`].
+pub fn matrix_inverse(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
+    let n = a.len();
+    let columns = (0..n)
+        .map(|i| {
+            let mut unit = vec![0.0; n];
+            unit[i] = 1.0;
+            gaussian_elimination(a, &unit)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    mat_transpose(&columns)
+}
+
+/// Pfaffian of a skew-symmetric matrix (only the upper triangle is read), by
+/// skew-symmetric elimination. NaN if `a` is not square, of odd size or not
+/// finite.
 pub fn pfaffian(a: &[Vec<f64>]) -> f64 {
     let n = a.len();
-    assert_eq!(n % 2, 0, "Pfaffian requires even-dimensional matrix");
-    let m = n / 2;
-
-    if m == 0 {
-        return 1.0;
+    if n % 2 == 1 || !rows_of(a, n) || !finite(a) {
+        return f64::NAN;
     }
-    if m == 1 {
-        return a[0][1];
-    }
-
-    // Recursive expansion along first row
-    let mut pf = 0.0;
-    let mut sign = 1.0;
-    for j in 1..n {
-        if a[0][j].abs() < 1e-15 {
-            continue;
+    let mut m = vec![vec![0.0; n]; n];
+    for i in 0..n {
+        for j in i + 1..n {
+            m[i][j] = a[i][j];
+            m[j][i] = -a[i][j];
         }
-        // Build (n-2) × (n-2) submatrix excluding rows/cols 0 and j
-        let mut sub = vec![];
-        for i in 1..n {
-            if i == j {
-                continue;
-            }
-            let mut row = vec![];
-            for k in 1..n {
-                if k == j {
-                    continue;
-                }
-                row.push(a[i][k]);
-            }
-            sub.push(row);
-        }
-        pf += sign * a[0][j] * pfaffian(&sub);
-        sign *= -1.0;
     }
-    pf
+    let mut result = 1.0;
+    for k in (0..n).step_by(2) {
+        let pivot_at = (k + 1..n).fold(k + 1, |best, j| {
+            if m[k][j].abs() > m[k][best].abs() {
+                j
+            } else {
+                best
+            }
+        });
+        if m[k][pivot_at] == 0.0 {
+            return 0.0;
+        }
+        if pivot_at != k + 1 {
+            m.swap(k + 1, pivot_at);
+            for row in &mut m {
+                row.swap(k + 1, pivot_at);
+            }
+            result = -result;
+        }
+        let pivot = m[k][k + 1];
+        result *= pivot;
+        for i in k + 2..n {
+            for j in k + 2..n {
+                m[i][j] += (m[i][k] * m[k + 1][j] - m[i][k + 1] * m[k][j]) / pivot;
+            }
+        }
+    }
+    result
 }
 
 #[cfg(test)]
@@ -449,7 +426,7 @@ mod tests {
     fn test_gaussian_elimination() {
         let a = vec![vec![2.0, 1.0], vec![5.0, 3.0]];
         let b = vec![4.0, 7.0];
-        let x = gaussian_elimination(&a, &b);
+        let x = gaussian_elimination(&a, &b).unwrap();
         assert!((x[0] - 5.0).abs() < 1e-10);
         assert!((x[1] - (-6.0)).abs() < 1e-10);
     }
@@ -466,7 +443,7 @@ mod tests {
     fn test_matrix_inverse_symplectic() {
         let omega = SymplecticForm::new(2);
         let j = omega.matrix();
-        let inv = matrix_inverse(&j);
+        let inv = matrix_inverse(&j).unwrap();
         // J⁻¹ = -J
         for i in 0..4 {
             for k in 0..4 {

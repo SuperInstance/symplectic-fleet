@@ -10,18 +10,18 @@ Fleet state modeled as a symplectic manifold with Hamiltonian evolution, Noether
 
 `symplectic-fleet` treats a fleet of agents as a Hamiltonian system. Agent configurations are generalized coordinates q, resource fluxes are conjugate momenta p, and the fleet evolves via Hamilton's equations:
 
-```
+```text
 dq/dt =  ∂H/∂p    (velocity from momentum)
 dp/dt = -∂H/∂q    (force from configuration)
 ```
 
-The symplectic 2-form ω = Σ dqᵢ ∧ dpᵢ is preserved exactly by the integrators, so energy doesn't drift over long times. Noether's theorem provides a precise correspondence: every continuous fleet symmetry ↔ a conserved quantity.
+The integrators are symplectic: they preserve the 2-form ω = Σ dqᵢ ∧ dpᵢ up to rounding, so the energy error stays bounded instead of drifting (for a small enough time step). Noether's theorem relates continuous symmetries to conserved quantities.
 
-The conservation law **γ + η = C** is foundational here: the fleet Hamiltonian H(q, p) is the conserved quantity C. Productive energy γ (directed agent movement) and entropy η (dissipation/spreading) sum to H, which symplectic integration preserves to machine precision.
+The conservation law **γ + η = C** is foundational here: the fleet Hamiltonian H(q, p) is the conserved quantity C. Productive energy γ (directed agent movement) and entropy η (dissipation/spreading) sum to H. Störmer-Verlet keeps H to within an error of order dt²; implicit midpoint keeps a quadratic H up to rounding.
 
 ## Architecture
 
-```
+```text
 ┌───────────────────────────────────────────────────────┐
 │                    Phase Space (q, p)                  │
 │  PhasePoint::new(q: Vec<f64>, p: Vec<f64>)            │
@@ -63,11 +63,14 @@ The conservation law **γ + η = C** is foundational here: the fleet Hamiltonian
 symplectic-fleet = { git = "https://github.com/SuperInstance/symplectic-fleet" }
 ```
 
+Version 0.2 changes some signatures; see CHANGELOG.md.
+
 ## Usage
 
 ### Define a fleet Hamiltonian and integrate
 
 ```rust
+use symplectic_fleet::integrator::integrate;
 use symplectic_fleet::*;
 
 // Harmonic oscillator: H = p²/(2m) + ½k q²
@@ -77,7 +80,7 @@ let initial = PhasePoint::new(vec![1.0, 0.0], vec![0.0, 1.0]);
 
 // Störmer-Verlet: 10000 steps of size 0.01
 let cfg = IntegratorConfig::new(0.01, 10000, IntegrationMethod::StormerVerlet);
-let trajectory = integrate(&h, &initial, &cfg);
+let trajectory = integrate(&h, &initial, &cfg).unwrap();
 
 // Energy is conserved along the trajectory (bounded error, no drift)
 let max_deviation = h.verify_energy_conservation(&trajectory);
@@ -87,9 +90,13 @@ assert!(max_deviation < 1e-3);
 ### Noether's theorem: symmetry ↔ conserved quantity
 
 ```rust
+use symplectic_fleet::noether::translation_symmetry;
+use symplectic_fleet::integrator::integrate;
+use symplectic_fleet::*;
+
 // Translation symmetry of free-particle Hamiltonian → momentum is conserved
 let h = Hamiltonian::free(&[1.0, 1.0]);
-let sym = translation_symmetry(2, 0); // translate along q₀
+let sym = translation_symmetry(2, 0).unwrap(); // translate along q₀
 
 // Automatically compute the Noether conserved quantity
 let pair = NoetherPair::compute_noether_pair(sym, &h);
@@ -98,7 +105,7 @@ assert!((pair.evaluate(&pt) - 5.0).abs() < 1e-10); // = p₀
 
 // Verify conservation along an actual trajectory
 let cfg = IntegratorConfig::new(0.01, 1000, IntegrationMethod::StormerVerlet);
-let traj = integrate(&h, &pt, &cfg);
+let traj = integrate(&h, &pt, &cfg).unwrap();
 let max_dev = pair.verify_conservation(&traj);
 assert!(max_dev < 1e-4);
 ```
@@ -106,6 +113,9 @@ assert!(max_dev < 1e-4);
 ### Verify the symplectic form is preserved
 
 ```rust
+use symplectic_fleet::integrator::{verify_symplecticity, compute_volume_change};
+use symplectic_fleet::*;
+
 let h = Hamiltonian::harmonic(&[1.0], &[1.0]);
 let pt = PhasePoint::new(vec![1.0], vec![0.0]);
 let cfg = IntegratorConfig::new(0.01, 10, IntegrationMethod::StormerVerlet);
@@ -114,7 +124,7 @@ let cfg = IntegratorConfig::new(0.01, 10, IntegrationMethod::StormerVerlet);
 let is_symplectic = verify_symplecticity(&h, &pt, &cfg);
 assert!(is_symplectic);
 
-// Phase space volume is exactly preserved (det(M) = 1)
+// Phase space volume is preserved (det(M) = 1, estimated numerically)
 let volume = compute_volume_change(&h, &pt, &cfg);
 assert!((volume - 1.0).abs() < 1e-4);
 ```
@@ -122,6 +132,9 @@ assert!((volume - 1.0).abs() < 1e-4);
 ### Canonical transformations
 
 ```rust
+use symplectic_fleet::canonical::{scaling, fourier_transform, phase_rotation};
+use symplectic_fleet::*;
+
 let pt = PhasePoint::new(vec![1.0, 2.0], vec![3.0, 4.0]);
 
 // Scaling: (q, p) → (λq, p/λ) preserves ω
@@ -141,6 +154,9 @@ assert!(rot.verify_canonical(&pt));
 ### Poisson brackets and Lie-Poisson structures
 
 ```rust
+use symplectic_fleet::poisson::{LiePoissonStructure, Observable};
+use symplectic_fleet::*;
+
 let pb = PoissonBracket::new(2);
 let pt = PhasePoint::new(vec![1.0, 2.0], vec![3.0, 4.0]);
 

@@ -14,10 +14,10 @@
 //!           q_{n+1} = q_n + h ∂T/∂p(p_{n+½})
 //!           p_{n+1} = p_{n+½} - (h/2)∂V/∂q(q_{n+1})
 
-use serde::{Deserialize, Serialize};
+use crate::hamiltonian::Hamiltonian;
 use crate::symplectic::PhasePoint;
 use crate::symplectic::SymplecticForm;
-use crate::hamiltonian::Hamiltonian;
+use serde::{Deserialize, Serialize};
 
 /// Available symplectic integration methods.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -48,10 +48,16 @@ impl IntegratorConfig {
 
 /// Integrate Hamilton's equations from an initial condition.
 /// Returns the full trajectory as a vector of phase points.
-pub fn integrate(h: &Hamiltonian, initial: &PhasePoint, config: &IntegratorConfig) -> Vec<PhasePoint> {
+pub fn integrate(
+    h: &Hamiltonian,
+    initial: &PhasePoint,
+    config: &IntegratorConfig,
+) -> Vec<PhasePoint> {
     match config.method {
         IntegrationMethod::StormerVerlet => stormer_verlet(h, initial, config.dt, config.steps),
-        IntegrationMethod::ImplicitMidpoint => implicit_midpoint(h, initial, config.dt, config.steps),
+        IntegrationMethod::ImplicitMidpoint => {
+            implicit_midpoint(h, initial, config.dt, config.steps)
+        }
     }
 }
 
@@ -94,7 +100,12 @@ fn stormer_verlet(h: &Hamiltonian, initial: &PhasePoint, dt: f64, steps: usize) 
 
 /// Implicit midpoint symplectic integrator.
 /// Solves: z_{n+1} = z_n + h J ∇H((z_n + z_{n+1})/2) by fixed-point iteration.
-fn implicit_midpoint(h: &Hamiltonian, initial: &PhasePoint, dt: f64, steps: usize) -> Vec<PhasePoint> {
+fn implicit_midpoint(
+    h: &Hamiltonian,
+    initial: &PhasePoint,
+    dt: f64,
+    steps: usize,
+) -> Vec<PhasePoint> {
     let n = initial.dof();
     let max_iter = 20;
     let tol = 1e-12;
@@ -112,18 +123,44 @@ fn implicit_midpoint(h: &Hamiltonian, initial: &PhasePoint, dt: f64, steps: usiz
         let mut p_new = p.clone();
 
         for _ in 0..max_iter {
-            let q_mid: Vec<f64> = q_old.iter().zip(&q_new).map(|(a, b)| (a + b) / 2.0).collect();
-            let p_mid: Vec<f64> = p_old.iter().zip(&p_new).map(|(a, b)| (a + b) / 2.0).collect();
+            let q_mid: Vec<f64> = q_old
+                .iter()
+                .zip(&q_new)
+                .map(|(a, b)| (a + b) / 2.0)
+                .collect();
+            let p_mid: Vec<f64> = p_old
+                .iter()
+                .zip(&p_new)
+                .map(|(a, b)| (a + b) / 2.0)
+                .collect();
             let mid = PhasePoint::new(q_mid, p_mid);
 
             let dqdt = h.grad_p(&mid);
             let dpdt = h.neg_grad_q(&mid);
 
-            let q_next: Vec<f64> = q_old.iter().zip(&dqdt).map(|(qi, dqi)| qi + dt * dqi).collect();
-            let p_next: Vec<f64> = p_old.iter().zip(&dpdt).map(|(pi, dpi)| pi + dt * dpi).collect();
+            let q_next: Vec<f64> = q_old
+                .iter()
+                .zip(&dqdt)
+                .map(|(qi, dqi)| qi + dt * dqi)
+                .collect();
+            let p_next: Vec<f64> = p_old
+                .iter()
+                .zip(&dpdt)
+                .map(|(pi, dpi)| pi + dt * dpi)
+                .collect();
 
-            let dq: f64 = q_next.iter().zip(&q_new).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
-            let dp: f64 = p_next.iter().zip(&p_new).map(|(a, b)| (a - b).powi(2)).sum::<f64>().sqrt();
+            let dq: f64 = q_next
+                .iter()
+                .zip(&q_new)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            let dp: f64 = p_next
+                .iter()
+                .zip(&p_new)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
 
             q_new = q_next;
             p_new = p_next;
@@ -272,7 +309,11 @@ mod tests {
         let cfg = IntegratorConfig::new(0.01, 5000, IntegrationMethod::ImplicitMidpoint);
         let traj = integrate(&h, &pt, &cfg);
         let max_dev = h.verify_energy_conservation(&traj);
-        assert!(max_dev < 1e-3, "Implicit midpoint energy deviation: {}", max_dev);
+        assert!(
+            max_dev < 1e-3,
+            "Implicit midpoint energy deviation: {}",
+            max_dev
+        );
     }
 
     #[test]
@@ -290,7 +331,10 @@ mod tests {
         let pt = PhasePoint::new(vec![1.0], vec![0.0]);
         let cfg = IntegratorConfig::new(0.01, 10, IntegrationMethod::ImplicitMidpoint);
         let symplectic = verify_symplecticity(&h, &pt, &cfg);
-        assert!(symplectic, "Implicit midpoint should preserve symplectic form");
+        assert!(
+            symplectic,
+            "Implicit midpoint should preserve symplectic form"
+        );
     }
 
     #[test]

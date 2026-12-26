@@ -250,7 +250,10 @@ pub fn gaussian_elimination(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
         aug.swap(col, max_row);
 
         let pivot = aug[col][col];
-        assert!(pivot.abs() > 1e-14, "Singular matrix in Gaussian elimination");
+        assert!(
+            pivot.abs() > 1e-14,
+            "Singular matrix in Gaussian elimination"
+        );
 
         for row in (col + 1)..n {
             let factor = aug[row][col] / pivot;

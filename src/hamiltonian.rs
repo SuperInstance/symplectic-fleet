@@ -6,8 +6,8 @@
 //!
 //! Energy H is conserved along trajectories.
 
-use serde::{Deserialize, Serialize};
 use crate::symplectic::PhasePoint;
+use serde::{Deserialize, Serialize};
 
 /// The type of Hamiltonian potential V(q).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -17,7 +17,10 @@ pub enum Potential {
     /// V(q) = Σ ½ kᵢ qᵢ² — harmonic, with stiffnesses k.
     Harmonic { stiffnesses: Vec<f64> },
     /// V(q) = Σ ½ kᵢ (qᵢ - cᵢ)² — harmonic about center c.
-    ShiftedHarmonic { stiffnesses: Vec<f64>, centers: Vec<f64> },
+    ShiftedHarmonic {
+        stiffnesses: Vec<f64>,
+        centers: Vec<f64>,
+    },
 }
 
 impl Potential {
@@ -30,7 +33,10 @@ impl Potential {
                 .zip(stiffnesses)
                 .map(|(qi, ki)| 0.5 * ki * qi * qi)
                 .sum(),
-            Potential::ShiftedHarmonic { stiffnesses, centers } => q
+            Potential::ShiftedHarmonic {
+                stiffnesses,
+                centers,
+            } => q
                 .iter()
                 .zip(stiffnesses)
                 .zip(centers)
@@ -68,9 +74,11 @@ impl Kinetic {
     /// Evaluate T(p).
     pub fn eval(&self, p: &[f64]) -> f64 {
         match self {
-            Kinetic::Standard { masses } => {
-                p.iter().zip(masses).map(|(pi, mi)| pi * pi / (2.0 * mi)).sum()
-            }
+            Kinetic::Standard { masses } => p
+                .iter()
+                .zip(masses)
+                .map(|(pi, mi)| pi * pi / (2.0 * mi))
+                .sum(),
             Kinetic::UnitMass => p.iter().map(|pi| pi * pi / 2.0).sum(),
         }
     }
@@ -134,7 +142,10 @@ impl Hamiltonian {
         }
         let e0 = self.energy(&trajectory[0]);
         if e0.abs() < 1e-15 {
-            return trajectory.iter().map(|p| self.energy(p).abs()).fold(0.0_f64, f64::max);
+            return trajectory
+                .iter()
+                .map(|p| self.energy(p).abs())
+                .fold(0.0_f64, f64::max);
         }
         trajectory
             .iter()
@@ -144,14 +155,23 @@ impl Hamiltonian {
 
     /// Free-particle Hamiltonian: H = Σ pᵢ²/(2m).
     pub fn free(masses: &[f64]) -> Self {
-        Self::new(Potential::Zero, Kinetic::Standard { masses: masses.to_vec() })
+        Self::new(
+            Potential::Zero,
+            Kinetic::Standard {
+                masses: masses.to_vec(),
+            },
+        )
     }
 
     /// Harmonic oscillator: H = Σ pᵢ²/(2m) + Σ ½k qᵢ².
     pub fn harmonic(masses: &[f64], stiffnesses: &[f64]) -> Self {
         Self::new(
-            Potential::Harmonic { stiffnesses: stiffnesses.to_vec() },
-            Kinetic::Standard { masses: masses.to_vec() },
+            Potential::Harmonic {
+                stiffnesses: stiffnesses.to_vec(),
+            },
+            Kinetic::Standard {
+                masses: masses.to_vec(),
+            },
         )
     }
 }

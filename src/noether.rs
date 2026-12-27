@@ -4,10 +4,10 @@
 //! If a transformation Φₛ: (q, p) → (Q, P) leaves H invariant for all s,
 //! then I(q, p) = p · (∂Q/∂s)|_{s=0} is conserved.
 
-use std::sync::Arc;
-use serde::{Deserialize, Serialize};
-use crate::symplectic::PhasePoint;
 use crate::hamiltonian::Hamiltonian;
+use crate::symplectic::PhasePoint;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// A continuous symmetry: a one-parameter family of phase space transformations.
 #[derive(Clone)]
@@ -20,7 +20,9 @@ pub struct Symmetry {
 
 impl std::fmt::Debug for Symmetry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Symmetry").field("name", &self.name).finish()
+        f.debug_struct("Symmetry")
+            .field("name", &self.name)
+            .finish()
     }
 }
 
@@ -56,8 +58,18 @@ impl Symmetry {
     pub fn transform(&self, point: &PhasePoint, s: f64) -> PhasePoint {
         let g = (self.generator)(point);
         PhasePoint::new(
-            point.q.iter().zip(&g.q).map(|(qi, gi)| qi + s * gi).collect(),
-            point.p.iter().zip(&g.p).map(|(pi, gi)| pi + s * gi).collect(),
+            point
+                .q
+                .iter()
+                .zip(&g.q)
+                .map(|(qi, gi)| qi + s * gi)
+                .collect(),
+            point
+                .p
+                .iter()
+                .zip(&g.p)
+                .map(|(pi, gi)| pi + s * gi)
+                .collect(),
         )
     }
 
@@ -81,7 +93,9 @@ pub struct NoetherPair {
 
 impl std::fmt::Debug for NoetherPair {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("NoetherPair").field("symmetry", &self.symmetry).finish()
+        f.debug_struct("NoetherPair")
+            .field("symmetry", &self.symmetry)
+            .finish()
     }
 }
 
@@ -103,11 +117,7 @@ impl<'de> Deserialize<'de> for NoetherPair {
 
 impl NoetherPair {
     /// Create a new Noether pair.
-    pub fn new<F, G>(
-        name: &str,
-        generator: F,
-        conserved: G,
-    ) -> Self
+    pub fn new<F, G>(name: &str, generator: F, conserved: G) -> Self
     where
         F: Fn(&PhasePoint) -> PhasePoint + Send + Sync + 'static,
         G: Fn(&PhasePoint) -> f64 + Send + Sync + 'static,
@@ -144,10 +154,7 @@ impl NoetherPair {
     /// Automatically compute the Noether conserved quantity from a symmetry.
     /// The conserved quantity is I(q, p) = Σᵢ pᵢ · ξᵢ(q) where ξ is the
     /// configuration-space part of the generator.
-    pub fn compute_noether_pair(
-        symmetry: Symmetry,
-        _h: &Hamiltonian,
-    ) -> Self {
+    pub fn compute_noether_pair(symmetry: Symmetry, _h: &Hamiltonian) -> Self {
         let gen_fn = symmetry.generator.clone();
         let conserved = move |point: &PhasePoint| -> f64 {
             let g = gen_fn(point);
@@ -163,15 +170,12 @@ impl NoetherPair {
 /// Built-in translational symmetry in the i-th coordinate direction.
 pub fn translation_symmetry(dim: usize, axis: usize) -> Symmetry {
     assert!(axis < dim);
-    Symmetry::new(
-        &format!("translation_q{}", axis),
-        move |_: &PhasePoint| {
-            let mut dq = vec![0.0; dim];
-            let dp = vec![0.0; dim];
-            dq[axis] = 1.0;
-            PhasePoint::new(dq, dp)
-        },
-    )
+    Symmetry::new(&format!("translation_q{}", axis), move |_: &PhasePoint| {
+        let mut dq = vec![0.0; dim];
+        let dp = vec![0.0; dim];
+        dq[axis] = 1.0;
+        PhasePoint::new(dq, dp)
+    })
 }
 
 /// Built-in rotational symmetry in the (i, j) plane.
@@ -192,7 +196,7 @@ pub fn rotation_symmetry(dim: usize, i: usize, j: usize) -> Symmetry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::integrator::{IntegratorConfig, IntegrationMethod, integrate};
+    use crate::integrator::{integrate, IntegrationMethod, IntegratorConfig};
 
     #[test]
     fn test_translation_preserves_free_hamiltonian() {
@@ -251,4 +255,3 @@ mod tests {
         assert!((pair.evaluate(&pt) - 5.0).abs() < 1e-10);
     }
 }
-

@@ -42,7 +42,7 @@ impl PhasePoint {
 
     /// Construct from a 2n-vector.
     pub fn from_vec(v: &[f64]) -> Self {
-        assert!(v.len() % 2 == 0, "vector must have even length");
+        assert!(v.len().is_multiple_of(2), "vector must have even length");
         let n = v.len() / 2;
         Self {
             q: v[..n].to_vec(),
@@ -240,9 +240,9 @@ pub fn gaussian_elimination(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
         // Find pivot
         let mut max_row = col;
         let mut max_val = aug[col][col].abs();
-        for row in (col + 1)..n {
-            if aug[row][col].abs() > max_val {
-                max_val = aug[row][col].abs();
+        for (row, aug_row) in aug.iter().enumerate().skip(col + 1) {
+            if aug_row[col].abs() > max_val {
+                max_val = aug_row[col].abs();
                 max_row = row;
             }
         }
@@ -250,12 +250,18 @@ pub fn gaussian_elimination(a: &[Vec<f64>], b: &[f64]) -> Vec<f64> {
         aug.swap(col, max_row);
 
         let pivot = aug[col][col];
-        assert!(pivot.abs() > 1e-14, "Singular matrix in Gaussian elimination");
+        assert!(
+            pivot.abs() > 1e-14,
+            "Singular matrix in Gaussian elimination"
+        );
 
-        for row in (col + 1)..n {
-            let factor = aug[row][col] / pivot;
-            for j in col..=n {
-                aug[row][j] -= factor * aug[col][j];
+        // The pivot row is not modified while the rows below it are scaled,
+        // so it is copied out once and read while each row is updated.
+        let pivot_row = aug[col].clone();
+        for aug_row in aug.iter_mut().skip(col + 1) {
+            let factor = aug_row[col] / pivot;
+            for (j, entry) in aug_row.iter_mut().enumerate().skip(col).take(n - col + 1) {
+                *entry -= factor * pivot_row[j];
             }
         }
     }
@@ -281,9 +287,9 @@ pub fn determinant(a: &[Vec<f64>]) -> f64 {
     for col in 0..n {
         let mut max_row = col;
         let mut max_val = m[col][col].abs();
-        for row in (col + 1)..n {
-            if m[row][col].abs() > max_val {
-                max_val = m[row][col].abs();
+        for (row, m_row) in m.iter().enumerate().skip(col + 1) {
+            if m_row[col].abs() > max_val {
+                max_val = m_row[col].abs();
                 max_row = row;
             }
         }
@@ -296,10 +302,12 @@ pub fn determinant(a: &[Vec<f64>]) -> f64 {
             return 0.0;
         }
         det *= pivot;
-        for row in (col + 1)..n {
-            let factor = m[row][col] / pivot;
-            for j in (col + 1)..n {
-                m[row][j] -= factor * m[col][j];
+        // The pivot row is not modified while the rows below it are updated.
+        let pivot_row = m[col].clone();
+        for m_row in m.iter_mut().skip(col + 1) {
+            let factor = m_row[col] / pivot;
+            for (j, entry) in m_row.iter_mut().enumerate().skip(col + 1) {
+                *entry -= factor * pivot_row[j];
             }
         }
     }
@@ -321,9 +329,9 @@ pub fn matrix_inverse(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
     for col in 0..n {
         let mut max_row = col;
         let mut max_val = aug[col][col].abs();
-        for row in (col + 1)..n {
-            if aug[row][col].abs() > max_val {
-                max_val = aug[row][col].abs();
+        for (row, aug_row) in aug.iter().enumerate().skip(col + 1) {
+            if aug_row[col].abs() > max_val {
+                max_val = aug_row[col].abs();
                 max_row = row;
             }
         }
@@ -332,17 +340,19 @@ pub fn matrix_inverse(a: &[Vec<f64>]) -> Vec<Vec<f64>> {
         let pivot = aug[col][col];
         assert!(pivot.abs() > 1e-14, "Singular matrix");
 
-        for j in 0..(2 * n) {
-            aug[col][j] /= pivot;
+        for entry in aug[col].iter_mut() {
+            *entry /= pivot;
         }
 
-        for row in 0..n {
+        // The normalised pivot row is fixed while the other rows are updated.
+        let pivot_row = aug[col].clone();
+        for (row, aug_row) in aug.iter_mut().enumerate().take(n) {
             if row == col {
                 continue;
             }
-            let factor = aug[row][col];
-            for j in 0..(2 * n) {
-                aug[row][j] -= factor * aug[col][j];
+            let factor = aug_row[col];
+            for (j, entry) in aug_row.iter_mut().enumerate().take(2 * n) {
+                *entry -= factor * pivot_row[j];
             }
         }
     }
@@ -379,16 +389,16 @@ pub fn pfaffian(a: &[Vec<f64>]) -> f64 {
         }
         // Build (n-2) × (n-2) submatrix excluding rows/cols 0 and j
         let mut sub = vec![];
-        for i in 1..n {
+        for (i, a_row) in a.iter().enumerate().skip(1) {
             if i == j {
                 continue;
             }
             let mut row = vec![];
-            for k in 1..n {
+            for (k, a_ik) in a_row.iter().enumerate().skip(1) {
                 if k == j {
                     continue;
                 }
-                row.push(a[i][k]);
+                row.push(*a_ik);
             }
             sub.push(row);
         }

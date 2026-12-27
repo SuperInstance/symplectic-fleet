@@ -5,8 +5,8 @@
 //!
 //! Properties: antisymmetry, bilinearity, Jacobi identity, Leibniz rule.
 
-use serde::{Deserialize, Serialize};
 use crate::symplectic::PhasePoint;
+use serde::{Deserialize, Serialize};
 
 /// A differentiable function on phase space.
 pub type Observable = fn(&PhasePoint) -> f64;
@@ -76,27 +76,29 @@ impl PoissonBracket {
         let n = self.dimension;
 
         // Helper: compute ∂/∂xᵢ of the bracket {a, b} at a given point
-        let partial_bracket_q = |a: Observable, b: Observable, pt: &PhasePoint, idx: usize| -> f64 {
-            let mut q_p = pt.q.clone();
-            let mut q_m = pt.q.clone();
-            q_p[idx] += hh;
-            q_m[idx] -= hh;
-            let pb = PoissonBracket::new(n);
-            (pb.apply(a, b, &PhasePoint::new(q_p, pt.p.clone()))
-                - pb.apply(a, b, &PhasePoint::new(q_m, pt.p.clone())))
-                / (2.0 * hh)
-        };
+        let partial_bracket_q =
+            |a: Observable, b: Observable, pt: &PhasePoint, idx: usize| -> f64 {
+                let mut q_p = pt.q.clone();
+                let mut q_m = pt.q.clone();
+                q_p[idx] += hh;
+                q_m[idx] -= hh;
+                let pb = PoissonBracket::new(n);
+                (pb.apply(a, b, &PhasePoint::new(q_p, pt.p.clone()))
+                    - pb.apply(a, b, &PhasePoint::new(q_m, pt.p.clone())))
+                    / (2.0 * hh)
+            };
 
-        let partial_bracket_p = |a: Observable, b: Observable, pt: &PhasePoint, idx: usize| -> f64 {
-            let mut p_p = pt.p.clone();
-            let mut p_m = pt.p.clone();
-            p_p[idx] += hh;
-            p_m[idx] -= hh;
-            let pb = PoissonBracket::new(n);
-            (pb.apply(a, b, &PhasePoint::new(pt.q.clone(), p_p))
-                - pb.apply(a, b, &PhasePoint::new(pt.q.clone(), p_m)))
-                / (2.0 * hh)
-        };
+        let partial_bracket_p =
+            |a: Observable, b: Observable, pt: &PhasePoint, idx: usize| -> f64 {
+                let mut p_p = pt.p.clone();
+                let mut p_m = pt.p.clone();
+                p_p[idx] += hh;
+                p_m[idx] -= hh;
+                let pb = PoissonBracket::new(n);
+                (pb.apply(a, b, &PhasePoint::new(pt.q.clone(), p_p))
+                    - pb.apply(a, b, &PhasePoint::new(pt.q.clone(), p_m)))
+                    / (2.0 * hh)
+            };
 
         let pb = PoissonBracket::new(n);
 
@@ -126,12 +128,7 @@ impl PoissonBracket {
 
     /// Verify bilinearity: {αf + βg, h} = α{f,h} + β{g,h}.
     /// Tests with specific α, β values using concrete observable functions.
-    pub fn verify_bilinearity(
-        &self,
-        alpha: f64,
-        beta: f64,
-        point: &PhasePoint,
-    ) -> bool {
+    pub fn verify_bilinearity(&self, alpha: f64, beta: f64, point: &PhasePoint) -> bool {
         // Use concrete functions: f = q₀², g = q₀p₁, h = p₀²
         let f: Observable = |pt: &PhasePoint| pt.q[0] * pt.q[0];
         let g: Observable = |pt: &PhasePoint| pt.q[0] * pt.p[1];
@@ -150,16 +147,18 @@ impl PoissonBracket {
             let mut q_m = point.q.clone();
             q_p[i] += hh;
             q_m[i] -= hh;
-            let daf_bg_dqi = (alpha * (q_p[0]*q_p[0] - q_m[0]*q_m[0]) + beta * (q_p[0]*point.p[1] - q_m[0]*point.p[1])) / (2.0*hh);
+            let daf_bg_dqi = (alpha * (q_p[0] * q_p[0] - q_m[0] * q_m[0])
+                + beta * (q_p[0] * point.p[1] - q_m[0] * point.p[1]))
+                / (2.0 * hh);
 
             let mut p_p = point.p.clone();
             let mut p_m = point.p.clone();
             p_p[i] += hh;
             p_m[i] -= hh;
-            let daf_bg_dpi = alpha * 0.0 + beta * point.q[0] * (p_p[1] - p_m[1]) / (2.0*hh);
+            let daf_bg_dpi = alpha * 0.0 + beta * point.q[0] * (p_p[1] - p_m[1]) / (2.0 * hh);
 
-            let dh_dqi = (p_p[0]*p_p[0] - p_m[0]*p_m[0]) / (2.0*hh);
-            let dh_dpi = (point.p[0]*2.0*hh) / (2.0*hh);
+            let dh_dqi = (p_p[0] * p_p[0] - p_m[0] * p_m[0]) / (2.0 * hh);
+            let dh_dpi = (point.p[0] * 2.0 * hh) / (2.0 * hh);
 
             rhs += daf_bg_dqi * dh_dpi - daf_bg_dpi * dh_dqi;
         }
@@ -194,7 +193,10 @@ impl LiePoissonStructure {
     /// Create a Lie-Poisson structure from structure constants.
     pub fn new(dimension: usize, structure_constants: Vec<Vec<Vec<f64>>>) -> Self {
         assert_eq!(structure_constants.len(), dimension);
-        Self { dimension, structure_constants }
+        Self {
+            dimension,
+            structure_constants,
+        }
     }
 
     /// Compute the Lie-Poisson bracket {f, g}(μ).

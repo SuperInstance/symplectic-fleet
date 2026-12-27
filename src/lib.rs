@@ -14,16 +14,16 @@
 //! - [`canonical`] — Canonical transformations and generating functions
 //! - [`poisson`] — Poisson brackets and Lie-Poisson structures
 
-pub mod symplectic;
-pub mod hamiltonian;
-pub mod noether;
-pub mod integrator;
 pub mod canonical;
+pub mod hamiltonian;
+pub mod integrator;
+pub mod noether;
 pub mod poisson;
+pub mod symplectic;
 
-pub use symplectic::{PhasePoint, SymplecticForm};
-pub use hamiltonian::Hamiltonian;
-pub use noether::{Symmetry, NoetherPair};
-pub use integrator::{IntegratorConfig, IntegrationMethod};
 pub use canonical::CanonicalTransformation;
+pub use hamiltonian::Hamiltonian;
+pub use integrator::{IntegrationMethod, IntegratorConfig};
+pub use noether::{NoetherPair, Symmetry};
 pub use poisson::PoissonBracket;
+pub use symplectic::{PhasePoint, SymplecticForm};

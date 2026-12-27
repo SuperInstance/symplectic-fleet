@@ -3,9 +3,9 @@
 //! A canonical transformation (q, p) → (Q, P) preserves the symplectic form ω.
 //! Equivalently, it preserves Poisson brackets.
 
-use std::sync::Arc;
-use serde::{Deserialize, Serialize};
 use crate::symplectic::{PhasePoint, SymplecticForm};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// A canonical transformation (q, p) → (Q, P).
 pub struct CanonicalTransformation {
@@ -19,7 +19,9 @@ pub struct CanonicalTransformation {
 
 impl std::fmt::Debug for CanonicalTransformation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CanonicalTransformation").field("name", &self.name).finish()
+        f.debug_struct("CanonicalTransformation")
+            .field("name", &self.name)
+            .finish()
     }
 }
 
@@ -57,7 +59,11 @@ impl CanonicalTransformation {
         F: Fn(&PhasePoint) -> PhasePoint + Send + Sync + 'static,
         G: Fn(&PhasePoint) -> PhasePoint + Send + Sync + 'static,
     {
-        Self { name: name.to_string(), forward: Arc::new(forward), inverse: Arc::new(inverse) }
+        Self {
+            name: name.to_string(),
+            forward: Arc::new(forward),
+            inverse: Arc::new(inverse),
+        }
     }
 
     /// Apply the forward transformation.
@@ -106,8 +112,18 @@ impl CanonicalTransformation {
         let transformed = self.apply(point);
         let recovered = self.apply_inverse(&transformed);
         let diff = PhasePoint::new(
-            point.q.iter().zip(&recovered.q).map(|(a, b)| a - b).collect(),
-            point.p.iter().zip(&recovered.p).map(|(a, b)| a - b).collect(),
+            point
+                .q
+                .iter()
+                .zip(&recovered.q)
+                .map(|(a, b)| a - b)
+                .collect(),
+            point
+                .p
+                .iter()
+                .zip(&recovered.p)
+                .map(|(a, b)| a - b)
+                .collect(),
         );
         diff.norm() < 1e-8
     }
@@ -171,12 +187,32 @@ pub fn phase_rotation(theta: f64) -> CanonicalTransformation {
     CanonicalTransformation::new(
         &format!("phase_rotation_{}", theta),
         move |pt| PhasePoint {
-            q: pt.q.iter().zip(&pt.p).map(|(qi, pi)| qi * cos_t - pi * sin_t).collect(),
-            p: pt.q.iter().zip(&pt.p).map(|(qi, pi)| qi * sin_t + pi * cos_t).collect(),
+            q: pt
+                .q
+                .iter()
+                .zip(&pt.p)
+                .map(|(qi, pi)| qi * cos_t - pi * sin_t)
+                .collect(),
+            p: pt
+                .q
+                .iter()
+                .zip(&pt.p)
+                .map(|(qi, pi)| qi * sin_t + pi * cos_t)
+                .collect(),
         },
         move |pt| PhasePoint {
-            q: pt.q.iter().zip(&pt.p).map(|(qi, pi)| qi * cos_t + pi * sin_t).collect(),
-            p: pt.q.iter().zip(&pt.p).map(|(qi, pi)| -qi * sin_t + pi * cos_t).collect(),
+            q: pt
+                .q
+                .iter()
+                .zip(&pt.p)
+                .map(|(qi, pi)| qi * cos_t + pi * sin_t)
+                .collect(),
+            p: pt
+                .q
+                .iter()
+                .zip(&pt.p)
+                .map(|(qi, pi)| -qi * sin_t + pi * cos_t)
+                .collect(),
         },
     )
 }
@@ -237,4 +273,3 @@ mod tests {
         assert!((e_before - e_after).abs() < 1e-10);
     }
 }
-

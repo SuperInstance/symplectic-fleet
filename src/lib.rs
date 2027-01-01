@@ -15,6 +15,11 @@
 //! - [`poisson`] — Poisson brackets and Lie-Poisson structures
 
 pub mod canonical;
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;
+
+mod error;
 pub mod hamiltonian;
 pub mod integrator;
 pub mod noether;
@@ -22,6 +27,7 @@ pub mod poisson;
 pub mod symplectic;
 
 pub use canonical::CanonicalTransformation;
+pub use error::IntegrationError;
 pub use hamiltonian::Hamiltonian;
 pub use integrator::{IntegrationMethod, IntegratorConfig};
 pub use noether::{NoetherPair, Symmetry};

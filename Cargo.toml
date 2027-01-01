@@ -1,6 +1,6 @@
 [package]
 name = "symplectic-fleet"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Fleet state modeled as a symplectic manifold with Hamiltonian evolution, Noether conservation laws, and structure-preserving integrators"
 license = "MIT"

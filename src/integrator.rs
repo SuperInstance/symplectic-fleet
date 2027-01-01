@@ -15,6 +15,12 @@
 //!           p_{n+1} = p_{n+½} - (h/2)∂V/∂q(q_{n+1})
 
 use crate::hamiltonian::Hamiltonian;
+use crate::IntegrationError;
+
+/// Most numbers one trajectory may hold.
+const MAX_VALUES: usize = 4_000_000;
+/// Largest system whose flow Jacobian is computed.
+const MAX_JACOBIAN_DOF: usize = 64;
 use crate::symplectic::PhasePoint;
 use crate::symplectic::SymplecticForm;
 use serde::{Deserialize, Serialize};
@@ -52,13 +58,27 @@ pub fn integrate(
     h: &Hamiltonian,
     initial: &PhasePoint,
     config: &IntegratorConfig,
-) -> Vec<PhasePoint> {
-    match config.method {
+) -> Result<Vec<PhasePoint>, IntegrationError> {
+    let n = initial.dof();
+    if !initial.is_valid(n) || !config.dt.is_finite() {
+        return Err(IntegrationError::BadInput);
+    }
+    if config.steps.saturating_add(1).saturating_mul(2 * n.max(1)) > MAX_VALUES {
+        return Err(IntegrationError::TooLong);
+    }
+    if !h.energy(initial).is_finite() {
+        return Err(IntegrationError::BadInput);
+    }
+    let trajectory = match config.method {
         IntegrationMethod::StormerVerlet => stormer_verlet(h, initial, config.dt, config.steps),
         IntegrationMethod::ImplicitMidpoint => {
-            implicit_midpoint(h, initial, config.dt, config.steps)
+            implicit_midpoint(h, initial, config.dt, config.steps)?
         }
+    };
+    if trajectory.iter().any(|p| !p.is_valid(n)) {
+        return Err(IntegrationError::Diverged);
     }
+    Ok(trajectory)
 }
 
 /// Störmer-Verlet (leapfrog) symplectic integrator.
@@ -105,174 +125,87 @@ fn implicit_midpoint(
     initial: &PhasePoint,
     dt: f64,
     steps: usize,
-) -> Vec<PhasePoint> {
-    let _n = initial.dof();
-    let max_iter = 20;
-    let tol = 1e-12;
+) -> Result<Vec<PhasePoint>, IntegrationError> {
+    let max_iter = 100;
     let mut trajectory = Vec::with_capacity(steps + 1);
-    let mut q = initial.q.clone();
-    let mut p = initial.p.clone();
-    trajectory.push(PhasePoint::new(q.clone(), p.clone()));
+    let mut now = initial.clone();
+    trajectory.push(now.clone());
 
     for _ in 0..steps {
-        let q_old = q.clone();
-        let p_old = p.clone();
-
-        // Fixed-point iteration for the implicit midpoint
-        let mut q_new = q.clone();
-        let mut p_new = p.clone();
-
+        let mut next = now.clone();
+        let mut converged = false;
         for _ in 0..max_iter {
-            let q_mid: Vec<f64> = q_old
-                .iter()
-                .zip(&q_new)
-                .map(|(a, b)| (a + b) / 2.0)
-                .collect();
-            let p_mid: Vec<f64> = p_old
-                .iter()
-                .zip(&p_new)
-                .map(|(a, b)| (a + b) / 2.0)
-                .collect();
-            let mid = PhasePoint::new(q_mid, p_mid);
-
-            let dqdt = h.grad_p(&mid);
-            let dpdt = h.neg_grad_q(&mid);
-
-            let q_next: Vec<f64> = q_old
-                .iter()
-                .zip(&dqdt)
-                .map(|(qi, dqi)| qi + dt * dqi)
-                .collect();
-            let p_next: Vec<f64> = p_old
-                .iter()
-                .zip(&dpdt)
-                .map(|(pi, dpi)| pi + dt * dpi)
-                .collect();
-
-            let dq: f64 = q_next
-                .iter()
-                .zip(&q_new)
-                .map(|(a, b)| (a - b).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            let dp: f64 = p_next
-                .iter()
-                .zip(&p_new)
-                .map(|(a, b)| (a - b).powi(2))
-                .sum::<f64>()
-                .sqrt();
-
-            q_new = q_next;
-            p_new = p_next;
-
-            if dq < tol && dp < tol {
+            let mid = now.add(&next).scale(0.5);
+            let (dqdt, dpdt) = h.equations_of_motion(&mid);
+            let guess = PhasePoint::new(
+                now.q.iter().zip(&dqdt).map(|(x, d)| x + dt * d).collect(),
+                now.p.iter().zip(&dpdt).map(|(x, d)| x + dt * d).collect(),
+            );
+            let change = guess.add(&next.scale(-1.0)).norm();
+            next = guess;
+            if change.is_finite() && change <= 1e-12 * (1.0 + next.norm()) {
+                converged = true;
                 break;
             }
         }
-
-        q = q_new;
-        p = p_new;
-        trajectory.push(PhasePoint::new(q.clone(), p.clone()));
+        if !converged {
+            return Err(IntegrationError::NoConvergence);
+        }
+        now = next;
+        trajectory.push(now.clone());
     }
 
-    trajectory
+    Ok(trajectory)
 }
 
-/// Verify Liouville's theorem: the symplectic form is preserved along the flow.
-/// Checks that the linearized flow map satisfies MᵀJM = J.
+/// The Jacobian of the flow over the whole run, by central differences.
+fn flow_jacobian(
+    h: &Hamiltonian,
+    initial: &PhasePoint,
+    config: &IntegratorConfig,
+) -> Option<Vec<Vec<f64>>> {
+    let n = initial.dof();
+    if n == 0 || n > MAX_JACOBIAN_DOF || !initial.is_valid(n) {
+        return None;
+    }
+    let base: Vec<f64> = initial.to_vec();
+    let mut jacobian = vec![vec![0.0; 2 * n]; 2 * n];
+    for i in 0..2 * n {
+        let eps = 1e-5 * base[i].abs().max(1.0);
+        let end = |shift: f64| {
+            let mut x = base.clone();
+            x[i] += shift;
+            let start = PhasePoint::from_vec(&x)?;
+            integrate(h, &start, config).ok()?.pop().map(|p| p.to_vec())
+        };
+        let (plus, minus) = (end(eps)?, end(-eps)?);
+        for j in 0..2 * n {
+            jacobian[j][i] = (plus[j] - minus[j]) / (2.0 * eps);
+        }
+    }
+    Some(jacobian)
+}
+
+/// Whether the numerically estimated flow Jacobian satisfies `MᵀJM = J` to 1e-6.
+/// `false` also when it could not be computed.
 pub fn verify_symplecticity(
     h: &Hamiltonian,
     initial: &PhasePoint,
     config: &IntegratorConfig,
 ) -> bool {
-    let omega = SymplecticForm::new(initial.dof());
-    let n = initial.dof();
-    let eps = 1e-5;
-
-    // Compute the Jacobian of the flow map numerically
-    // For each basis direction, perturb and integrate
-    let mut flow_jacobian = vec![vec![0.0; 2 * n]; 2 * n];
-
-    for i in 0..2 * n {
-        let mut q_plus = initial.q.clone();
-        let mut p_plus = initial.p.clone();
-        let mut q_minus = initial.q.clone();
-        let mut p_minus = initial.p.clone();
-
-        if i < n {
-            q_plus[i] += eps;
-            q_minus[i] -= eps;
-        } else {
-            p_plus[i - n] += eps;
-            p_minus[i - n] -= eps;
-        }
-
-        let pt_plus = PhasePoint::new(q_plus, p_plus);
-        let pt_minus = PhasePoint::new(q_minus, p_minus);
-
-        let traj_plus = integrate(h, &pt_plus, config);
-        let traj_minus = integrate(h, &pt_minus, config);
-
-        let final_plus = &traj_plus[traj_plus.len() - 1];
-        let final_minus = &traj_minus[traj_minus.len() - 1];
-
-        for j in 0..n {
-            flow_jacobian[j][i] = (final_plus.q[j] - final_minus.q[j]) / (2.0 * eps);
-            flow_jacobian[n + j][i] = (final_plus.p[j] - final_minus.p[j]) / (2.0 * eps);
-        }
-    }
-
-    omega.is_symplectic_matrix(&flow_jacobian)
+    flow_jacobian(h, initial, config)
+        .is_some_and(|m| SymplecticForm::new(initial.dof()).is_symplectic_matrix(&m))
 }
 
-/// Compute phase space volume change under the flow.
-/// For symplectic flows, the Jacobian determinant is exactly 1.
+/// Determinant of the numerically estimated flow Jacobian (1 for a volume
+/// preserving flow). NaN when it could not be computed, including for more than
+/// 64 degrees of freedom.
 pub fn compute_volume_change(
     h: &Hamiltonian,
     initial: &PhasePoint,
     config: &IntegratorConfig,
 ) -> f64 {
-    let eps = 1e-5;
-    let n = initial.dof();
-    let traj = integrate(h, initial, config);
-
-    if traj.len() < 2 || n > 3 {
-        return 1.0; // Only meaningful for small systems
-    }
-
-    // Compute the Jacobian determinant numerically
-    let mut flow_jacobian = vec![vec![0.0; 2 * n]; 2 * n];
-
-    for i in 0..2 * n {
-        let mut q_plus = initial.q.clone();
-        let mut p_plus = initial.p.clone();
-        let mut q_minus = initial.q.clone();
-        let mut p_minus = initial.p.clone();
-
-        if i < n {
-            q_plus[i] += eps;
-            q_minus[i] -= eps;
-        } else {
-            p_plus[i - n] += eps;
-            p_minus[i - n] -= eps;
-        }
-
-        let pt_plus = PhasePoint::new(q_plus, p_plus);
-        let pt_minus = PhasePoint::new(q_minus, p_minus);
-
-        let traj_plus = integrate(h, &pt_plus, config);
-        let traj_minus = integrate(h, &pt_minus, config);
-
-        let final_plus = &traj_plus[traj_plus.len() - 1];
-        let final_minus = &traj_minus[traj_minus.len() - 1];
-
-        for j in 0..n {
-            flow_jacobian[j][i] = (final_plus.q[j] - final_minus.q[j]) / (2.0 * eps);
-            flow_jacobian[n + j][i] = (final_plus.p[j] - final_minus.p[j]) / (2.0 * eps);
-        }
-    }
-
-    crate::symplectic::determinant(&flow_jacobian)
+    flow_jacobian(h, initial, config).map_or(f64::NAN, |m| crate::symplectic::determinant(&m))
 }
 
 #[cfg(test)]
@@ -284,7 +217,7 @@ mod tests {
         let h = Hamiltonian::harmonic(&[1.0, 1.0], &[1.0, 1.0]);
         let pt = PhasePoint::new(vec![1.0, 0.0], vec![0.0, 1.0]);
         let cfg = IntegratorConfig::new(0.01, 10000, IntegrationMethod::StormerVerlet);
-        let traj = integrate(&h, &pt, &cfg);
+        let traj = integrate(&h, &pt, &cfg).unwrap();
         let max_dev = h.verify_energy_conservation(&traj);
         // Verlet is symplectic: energy oscillates but doesn't drift
         // Error is O(h²) per step, but bounded globally
@@ -297,7 +230,7 @@ mod tests {
         let pt = PhasePoint::new(vec![1.0], vec![0.0]);
         // Run for many periods; ω = 2, period ≈ π
         let cfg = IntegratorConfig::new(0.001, 100000, IntegrationMethod::StormerVerlet);
-        let traj = integrate(&h, &pt, &cfg);
+        let traj = integrate(&h, &pt, &cfg).unwrap();
         let max_dev = h.verify_energy_conservation(&traj);
         assert!(max_dev < 0.01, "Long-term energy drift: {}", max_dev);
     }
@@ -307,7 +240,7 @@ mod tests {
         let h = Hamiltonian::harmonic(&[1.0], &[1.0]);
         let pt = PhasePoint::new(vec![1.0], vec![0.0]);
         let cfg = IntegratorConfig::new(0.01, 5000, IntegrationMethod::ImplicitMidpoint);
-        let traj = integrate(&h, &pt, &cfg);
+        let traj = integrate(&h, &pt, &cfg).unwrap();
         let max_dev = h.verify_energy_conservation(&traj);
         assert!(
             max_dev < 1e-3,
@@ -342,7 +275,7 @@ mod tests {
         let h = Hamiltonian::free(&[1.0]);
         let pt = PhasePoint::new(vec![0.0], vec![1.0]);
         let cfg = IntegratorConfig::new(0.1, 10, IntegrationMethod::StormerVerlet);
-        let traj = integrate(&h, &pt, &cfg);
+        let traj = integrate(&h, &pt, &cfg).unwrap();
         let final_pt = traj.last().unwrap();
         // q = v*t = 1.0, p unchanged = 1.0
         assert!((final_pt.q[0] - 1.0).abs() < 1e-10);

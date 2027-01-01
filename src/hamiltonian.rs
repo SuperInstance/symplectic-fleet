@@ -26,6 +26,9 @@ pub enum Potential {
 impl Potential {
     /// Evaluate V(q).
     pub fn eval(&self, q: &[f64]) -> f64 {
+        if !self.fits(q.len()) {
+            return f64::NAN;
+        }
         match self {
             Potential::Zero => 0.0,
             Potential::Harmonic { stiffnesses } => q
@@ -45,19 +48,38 @@ impl Potential {
         }
     }
 
+    /// The parameter lists have one entry per degree of freedom.
+    fn fits(&self, n: usize) -> bool {
+        match self {
+            Potential::Zero => true,
+            Potential::Harmonic { stiffnesses } => stiffnesses.len() == n,
+            Potential::ShiftedHarmonic {
+                stiffnesses,
+                centers,
+            } => stiffnesses.len() == n && centers.len() == n,
+        }
+    }
+
     /// Compute -∂V/∂q using central finite differences.
     pub fn neg_grad(&self, q: &[f64]) -> Vec<f64> {
-        let h = 1e-7;
-        q.iter()
-            .enumerate()
-            .map(|(i, _)| {
-                let mut q_p = q.to_vec();
-                let mut q_m = q.to_vec();
-                q_p[i] += h;
-                q_m[i] -= h;
-                -(self.eval(&q_p) - self.eval(&q_m)) / (2.0 * h)
-            })
-            .collect()
+        if !self.fits(q.len()) {
+            return vec![f64::NAN; q.len()];
+        }
+        match self {
+            Potential::Zero => vec![0.0; q.len()],
+            Potential::Harmonic { stiffnesses } => {
+                q.iter().zip(stiffnesses).map(|(qi, ki)| -ki * qi).collect()
+            }
+            Potential::ShiftedHarmonic {
+                stiffnesses,
+                centers,
+            } => q
+                .iter()
+                .zip(stiffnesses)
+                .zip(centers)
+                .map(|((qi, ki), ci)| -ki * (qi - ci))
+                .collect(),
+        }
     }
 }
 
@@ -73,29 +95,31 @@ pub enum Kinetic {
 impl Kinetic {
     /// Evaluate T(p).
     pub fn eval(&self, p: &[f64]) -> f64 {
-        match self {
-            Kinetic::Standard { masses } => p
-                .iter()
-                .zip(masses)
-                .map(|(pi, mi)| pi * pi / (2.0 * mi))
-                .sum(),
-            Kinetic::UnitMass => p.iter().map(|pi| pi * pi / 2.0).sum(),
-        }
+        p.iter()
+            .zip(self.grad(p))
+            .map(|(pi, vi)| 0.5 * pi * vi)
+            .sum()
     }
 
     /// Compute ∂T/∂p using central finite differences.
+    /// The velocities `∂T/∂p`; NaN unless there is one positive finite mass per
+    /// momentum.
     pub fn grad(&self, p: &[f64]) -> Vec<f64> {
-        let h = 1e-7;
-        p.iter()
-            .enumerate()
-            .map(|(i, _)| {
-                let mut p_p = p.to_vec();
-                let mut p_m = p.to_vec();
-                p_p[i] += h;
-                p_m[i] -= h;
-                (self.eval(&p_p) - self.eval(&p_m)) / (2.0 * h)
-            })
-            .collect()
+        match self {
+            Kinetic::Standard { masses } if masses.len() == p.len() => p
+                .iter()
+                .zip(masses)
+                .map(|(pi, mi)| {
+                    if mi.is_finite() && *mi > 0.0 {
+                        pi / mi
+                    } else {
+                        f64::NAN
+                    }
+                })
+                .collect(),
+            Kinetic::Standard { .. } => vec![f64::NAN; p.len()],
+            Kinetic::UnitMass => p.to_vec(),
+        }
     }
 }
 
@@ -137,20 +161,7 @@ impl Hamiltonian {
     /// Verify energy conservation along a trajectory.
     /// Returns max relative energy deviation from initial.
     pub fn verify_energy_conservation(&self, trajectory: &[PhasePoint]) -> f64 {
-        if trajectory.len() < 2 {
-            return 0.0;
-        }
-        let e0 = self.energy(&trajectory[0]);
-        if e0.abs() < 1e-15 {
-            return trajectory
-                .iter()
-                .map(|p| self.energy(p).abs())
-                .fold(0.0_f64, f64::max);
-        }
-        trajectory
-            .iter()
-            .map(|p| ((self.energy(p) - e0) / e0).abs())
-            .fold(0.0_f64, f64::max)
+        max_drift(trajectory, |p| self.energy(p))
     }
 
     /// Free-particle Hamiltonian: H = Σ pᵢ²/(2m).
@@ -174,6 +185,25 @@ impl Hamiltonian {
             },
         )
     }
+}
+
+/// Largest change of `value` from its first value: relative, or absolute when the
+/// first value is zero. NaN for fewer than two points or any non-finite value.
+pub(crate) fn max_drift(trajectory: &[PhasePoint], value: impl Fn(&PhasePoint) -> f64) -> f64 {
+    if trajectory.len() < 2 {
+        return f64::NAN;
+    }
+    let first = value(&trajectory[0]);
+    let scale = if first.abs() < 1e-15 { 1.0 } else { first };
+    let mut worst = 0.0_f64;
+    for point in trajectory {
+        let now = value(point);
+        if !now.is_finite() || !first.is_finite() {
+            return f64::NAN;
+        }
+        worst = worst.max(((now - first) / scale).abs());
+    }
+    worst
 }
 
 #[cfg(test)]
